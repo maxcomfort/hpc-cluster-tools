@@ -1,0 +1,191 @@
+#!/bin/bash
+# HPC Cluster Management Toolkit - Main Entry Point
+# v1.0.0
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASE_DIR="$(dirname "$SCRIPT_DIR")"
+LIB_DIR="${HPC_CLUSTER_TOOLS_LIB_DIR:-$BASE_DIR/lib}"
+CONFIG_FILE="${HPC_CLUSTER_TOOLS_CONFIG:-$BASE_DIR/config/hpcclustertools.conf}"
+export HPC_CLUSTER_TOOLS_CONFIG="$CONFIG_FILE"
+
+# Ensure library paths are available
+export PATH="$PATH:$LIB_DIR"
+
+# Color codes for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+print_header() {
+    echo -e "${CYAN}"
+    echo "============================================"
+    echo "  HPC Cluster Management Toolkit"
+    echo -e "============================================${NC}"
+    echo ""
+}
+
+print_error() {
+    echo -e "${RED}$1${NC}" >&2
+}
+
+print_success() {
+    echo -e "${GREEN}$1${NC}"
+}
+
+print_warning() {
+    echo -e "${YELLOW}$1${NC}"
+}
+
+print_info() {
+    echo -e "${BLUE}$1${NC}"
+}
+
+# Usage help
+usage() {
+    print_header
+    echo "Usage: $0 <command> [options]"
+    echo ""
+    echo "Commands:"
+    echo "  user        User and group management"
+    echo "              $0 user add [username] [--username <username>] [--group <group>] [--groups <group,...>] [--sudo] [--home <path>] [--shell <shell>] [--comment <text>]"
+    echo "              $0 user remove [username] [--username <username>] [--remove-home]"
+    echo "              $0 user list"
+    echo "              $0 user sudo-add [username] [--username <username>]"
+    echo ""
+    echo "  group       Group management"
+    echo "              $0 group add <groupname> [--members <users>...]"
+    echo "              $0 group remove <groupname>"
+    echo "              $0 group list"
+    echo ""
+    echo "  munge       Munge key and service management"
+    echo "              $0 munge setup [node[,node...]|range...] - Setup Munge cluster"
+    echo "              $0 munge restart [node[,node...]|range...] - Restart Munge cluster"
+    echo "              $0 munge check [node[,node...]|range...] - Check Munge cluster"
+    echo ""
+    echo "  health      Node health monitoring"
+    echo "              $0 health check - Check head and compute-node health"
+    echo "              $0 health status                 - Show all nodes status"
+    echo "              $0 health cpu [node[,node...]|range...] - Check CPU/load"
+    echo "              $0 health mem [node[,node...]|range...] - Check memory"
+    echo "              $0 health disk [node[,node...]|range...] [path] - Check disk"
+    echo "              $0 health kernel [node[,node...]|range...] - Check kernel info"
+    echo "              $0 health uptime [node[,node...]|range...] - Show uptime"
+    echo ""
+    echo "  power       Power management (shutdown/reboot)"
+    echo "              $0 power shutdown-compute-nodes [--force] - Shut down online SLURM nodes"
+    echo "              $0 power reboot <node[,node...]|range> [--force] - Reboot compute nodes"
+    echo "              Example: $0 power reboot 'node[00-12]' node20,node21"
+    echo "              Force:   $0 power reboot 'node[00-12]' node20,node21 --force"
+    echo "              $0 power halt [--force] - Halt compute nodes, then management node"
+    echo "              $0 power status [node[,node...]|range...] - Show power state"
+    echo ""
+    echo "  configure   Configuration management"
+    echo "              $0 configure generate [--customize|--default] - Generate config"
+    echo "              $0 configure update [config]     - Prompt through configuration settings"
+    echo ""
+    echo "Environment:"
+    echo "  HPC_CLUSTER_HOST       - Target host (default: localhost)"
+    echo "  HPC_CLUSTER_NODES      - Comma-separated list of compute nodes"
+    echo "  HPC_ADMIN_USER         - Admin username for SSH (default: current user)"
+    echo ""
+    echo "For more help on a command, use: $0 <command> --help"
+    exit "${1:-0}"
+}
+
+load_library() {
+    local library="$1"
+    local library_file="$LIB_DIR/$library.sh"
+
+    if [[ ! -f "$library_file" ]]; then
+        print_error "Library not found: $library_file"
+        exit 1
+    fi
+
+    source "$library_file"
+    load_config
+}
+
+run_library_command() {
+    local command="$1"
+    local subcommand="${2:-}"
+
+    if [[ -z "$subcommand" || "$subcommand" == "--help" || "$subcommand" == "-h" ]]; then
+        usage 0
+    fi
+
+    shift 2
+    if declare -F "$subcommand" >/dev/null; then
+        "$subcommand" "$@"
+    else
+        print_error "Unknown $command subcommand: $subcommand"
+        usage 1
+    fi
+}
+
+run_user_command() {
+    local subcommand="${1:-}"
+
+    if [[ -z "$subcommand" || "$subcommand" == "--help" || "$subcommand" == "-h" ]]; then
+        usage 0
+    fi
+
+    shift
+    case "$subcommand" in
+        add) add_user "$@" ;;
+        remove) remove_user "$@" ;;
+        list) list_users "$@" ;;
+        sudo-add) add_user_to_sudoers "$@" ;;
+        *) print_error "Unknown user subcommand: $subcommand"; usage 1 ;;
+    esac
+}
+
+run_group_command() {
+    local subcommand="${1:-}"
+
+    if [[ -z "$subcommand" || "$subcommand" == "--help" || "$subcommand" == "-h" ]]; then
+        usage 0
+    fi
+
+    shift
+    case "$subcommand" in
+        add) add_group "$@" ;;
+        remove) remove_group "$@" ;;
+        list) list_groups "$@" ;;
+        *) print_error "Unknown group subcommand: $subcommand"; usage 1 ;;
+    esac
+}
+
+main() {
+    local cmd="${1:-}"
+
+    if [[ -z "$cmd" || "$cmd" == "--help" || "$cmd" == "-h" ]]; then
+        usage 0
+    fi
+
+    shift
+    case "$cmd" in
+        user)
+            load_library user_group
+            run_user_command "$@"
+            ;;
+        group)
+            load_library user_group
+            run_group_command "$@"
+            ;;
+        munge|health|power|configure)
+            load_library "$cmd"
+            run_library_command "$cmd" "$@"
+            ;;
+        *)
+            print_error "Unknown command: $cmd"
+            usage 1
+            ;;
+    esac
+}
+
+main "$@"
